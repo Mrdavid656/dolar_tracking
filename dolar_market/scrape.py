@@ -1,10 +1,14 @@
 """Query every source and append one row per bank to data/rates.csv.
 
-Usage: python -m dolar_market.scrape [--if-older-than MINUTES] [--scheduled-by CRON]
+Usage: python -m dolar_market.scrape [--if-older-than MINUTES] [--once-per-slot] [--scheduled-by CRON]
 
 With --if-older-than the reading is taken only when the latest saved one is older
 than that. It lets two schedulers back each other up (GitHub's and a computer's)
 without both saving a reading for the same slot.
+
+With --once-per-slot the reading is taken only when none was saved since the start
+of the current slot (the latest of READING_TIMES). The backup computer uses it: when
+it starts late, the slot's reading is already there and it only fills in sources.
 
 With --scheduled-by, the cron expression that started the run (in UTC, as GitHub
 gives it), no reading is taken when the run started over MAX_DELAY after the time
@@ -27,6 +31,9 @@ BOLIVIA = timezone(timedelta(hours=-4))  # Bolivia has no daylight saving time
 VALID_RANGE = (5, 50)  # Bs per dollar; anything outside means the site changed
 ATTEMPTS = 2
 MAX_DELAY = timedelta(hours=1)  # how late a scheduled run may start and still take its reading
+# Bolivia time at which each scheduled reading's slot begins; the clocks (rates.yml,
+# apps_script/triggers.gs) fire a few minutes after these.
+READING_TIMES = ((7, 0), (19, 0))
 
 
 class Result(NamedTuple):
@@ -53,6 +60,27 @@ def problem(quote: Quote) -> str | None:
 
 def is_recent(reading: Reading, now: datetime, max_age: timedelta) -> bool:
     return now - datetime.fromisoformat(reading.timestamp) <= max_age
+
+
+def slot_start(now: datetime, times: Iterable[tuple[int, int]] = READING_TIMES) -> datetime:
+    """When the current slot began: the latest scheduled reading time at or before now."""
+    today = (now.replace(hour=hour, minute=minute, second=0, microsecond=0) for hour, minute in times)
+    return max(t if t <= now else t - timedelta(days=1) for t in today)
+
+
+def in_current_slot(reading: Reading, now: datetime) -> bool:
+    return datetime.fromisoformat(reading.timestamp) >= slot_start(now)
+
+
+def skip_reason(latest: Reading | None, now: datetime, max_age: int | None, per_slot: bool) -> str | None:
+    """Why no reading should be taken now, or None to take it."""
+    if latest is None:
+        return None
+    if max_age is not None and is_recent(latest, now, timedelta(minutes=max_age)):
+        return f"Reading {latest.timestamp} is under {max_age} minutes old; not taking another."
+    if per_slot and in_current_slot(latest, now):
+        return f"Reading {latest.timestamp} already covers the slot that began at {slot_start(now):%H:%M}; not taking another."
+    return None
 
 
 def delay(cron: str, now: datetime) -> timedelta:
@@ -106,6 +134,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Take a reading of every source.")
     parser.add_argument("--if-older-than", type=int, metavar="MINUTES", help="skip when the latest reading is newer")
     parser.add_argument("--scheduled-by", metavar="CRON", help="skip when this daily UTC schedule came long ago")
+    parser.add_argument("--once-per-slot", action="store_true", help="skip when a reading exists since 07:00 or 19:00")
     return parser.parse_args(argv)
 
 
@@ -115,10 +144,11 @@ def main(argv: list[str] | None = None) -> int:
     if late_by > MAX_DELAY:
         print(f"This run was scheduled by '{args.scheduled_by}' and started {late_by} late; not taking a reading.")
         return 0
-    max_age = args.if_older_than
-    readings = read_readings() if max_age is not None and CSV_PATH.exists() else ()
-    if readings and is_recent(readings[-1], datetime.now(BOLIVIA), timedelta(minutes=max_age)):
-        print(f"Reading {readings[-1].timestamp} is under {max_age} minutes old; not taking another.")
+    checks_latest = args.if_older_than is not None or args.once_per_slot
+    readings = read_readings() if checks_latest and CSV_PATH.exists() else ()
+    reason = skip_reason(readings[-1] if readings else None, datetime.now(BOLIVIA), args.if_older_than, args.once_per_slot)
+    if reason:
+        print(reason)
         return 0
     results = query_all(SOURCES)
     rows = to_rows(now_in_bolivia(), results)

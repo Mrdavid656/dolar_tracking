@@ -21,8 +21,9 @@ function Invoke-Attempt {
     git pull --rebase --quiet | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Log "git pull failed"; return $false }
 
-    # No reading in the last three hours means GitHub's scheduled run never came.
-    $output = python -m dolar_market.scrape --if-older-than 180
+    # No reading since 07:00 or 19:00 means neither clock started the scheduled one.
+    # Otherwise only the sources that reading lacks are added, however late this runs.
+    $output = python -m dolar_market.scrape --once-per-slot
     if ($LASTEXITCODE -ne 0) { Write-Log "reading failed: $output"; return $false }
     $tookReading = [bool]($output -match "sources saved")
     if ($tookReading) { Write-Log ($output -join " | ") }

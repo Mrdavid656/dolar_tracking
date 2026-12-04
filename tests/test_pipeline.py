@@ -4,7 +4,20 @@ from datetime import datetime, timedelta, timezone
 
 from dolar_market import backfill, dashboard, mailer
 from dolar_market.models import Quote, Reading, Row
-from dolar_market.scrape import BOLIVIA, MAX_DELAY, Result, delay, is_recent, problem, query, report_line, to_rows
+from dolar_market.scrape import (
+    BOLIVIA,
+    MAX_DELAY,
+    Result,
+    delay,
+    in_current_slot,
+    is_recent,
+    problem,
+    query,
+    report_line,
+    skip_reason,
+    slot_start,
+    to_rows,
+)
 from dolar_market.sources import Source
 from dolar_market.storage import append_rows, group_readings, read_readings, to_record, to_row
 
@@ -81,6 +94,34 @@ def test_is_recent():
     reading = Reading("2026-10-05T07:00:00-04:00", {})
     assert is_recent(reading, now, timedelta(hours=3))
     assert not is_recent(reading, now + timedelta(hours=2), timedelta(hours=3))
+
+
+def test_slot_starts_at_the_latest_reading_time_even_across_midnight():
+    assert slot_start(datetime(2026, 12, 4, 10, 9, tzinfo=BOLIVIA)) == datetime(2026, 12, 4, 7, 0, tzinfo=BOLIVIA)
+    assert slot_start(datetime(2026, 12, 4, 19, 0, tzinfo=BOLIVIA)) == datetime(2026, 12, 4, 19, 0, tzinfo=BOLIVIA)
+    assert slot_start(datetime(2026, 12, 5, 6, 30, tzinfo=BOLIVIA)) == datetime(2026, 12, 4, 19, 0, tzinfo=BOLIVIA)
+
+
+def test_a_late_backup_run_keeps_the_slot_reading_and_only_fills_it_in():
+    morning = Reading("2026-12-04T07:07:33-04:00", {})
+    late = datetime(2026, 12, 4, 10, 9, tzinfo=BOLIVIA)
+    assert skip_reason(morning, late, None, per_slot=True)
+    assert in_current_slot(morning, late)
+    assert not in_current_slot(morning, datetime(2026, 12, 4, 19, 5, tzinfo=BOLIVIA))
+
+
+def test_a_backup_run_takes_the_reading_when_the_slot_has_none():
+    last_night = Reading("2026-12-03T19:08:02-04:00", {})
+    assert skip_reason(last_night, datetime(2026, 12, 4, 9, 5, tzinfo=BOLIVIA), None, per_slot=True) is None
+    assert skip_reason(None, datetime(2026, 12, 4, 9, 5, tzinfo=BOLIVIA), None, per_slot=True) is None
+
+
+def test_without_per_slot_only_the_age_limit_applies():
+    morning = Reading("2026-12-04T07:07:33-04:00", {})
+    late = datetime(2026, 12, 4, 10, 9, tzinfo=BOLIVIA)
+    assert skip_reason(morning, late, None, per_slot=False) is None
+    assert skip_reason(morning, late, 120, per_slot=False) is None
+    assert skip_reason(morning, late, 240, per_slot=False)
 
 
 def test_delay_measures_from_the_scheduled_time_even_across_midnight():
