@@ -157,10 +157,10 @@ SOURCES: MappingProxyType[str, Source] = MappingProxyType(
             sell=rf"Compra BOB:\s*[\d.,]+\s*/\s*Venta:?\s*{NUM}",
             official=OFFICIAL,
         ),
-        # Ganadero only publishes a reference sell value.
         "Ganadero": from_html(
             "https://www.bg.com.bo/personas/",
-            sell=rf"Valor Ref\. Venta USD\s*{NUM}",
+            buy=rf"T\. Cambio Compra\s*{NUM}",
+            sell=rf"T\. Cambio Venta\s*{NUM}",
             official=rf"T\. Cambio Oficial\s*{NUM}",
         ),
         "Económico": from_json(
