@@ -51,6 +51,9 @@ function Invoke-Attempt {
 
 Set-Location $repository
 $env:PYTHONIOENCODING = "utf-8"
+# Python writes UTF-8; without this PowerShell decodes it with the console code page
+# and the log shows "Uni├│n" for "Unión".
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 foreach ($attempt in 1..$attempts) {
     if (Invoke-Attempt) { exit 0 }
